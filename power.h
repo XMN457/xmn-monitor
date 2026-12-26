@@ -1,3 +1,4 @@
+// Nyamonitor separates direct powercap reads from the optional authorized perf session.
 #pragma once
 #include <QtCore>
 

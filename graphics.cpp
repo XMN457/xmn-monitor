@@ -1,3 +1,4 @@
+// Nyamonitor samples each GPU using driver counters, NVML or per-client DRM engine times.
 #include "graphics.h"
 #include "sensors.h"
 #include <dirent.h>

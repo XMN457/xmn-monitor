@@ -1,3 +1,4 @@
+// Nyamonitor uses the same sample types for live views and history recording.
 #pragma once
 #include <QtCore>
 #include <memory>

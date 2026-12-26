@@ -1,3 +1,4 @@
+// Nyamonitor converts RAPL energy deltas or perf intervals into average CPU package watts.
 #include "power.h"
 #include "sensors.h"
 #include <unistd.h>

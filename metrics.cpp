@@ -1,3 +1,4 @@
+// Nyamonitor derives system and process rates from successive Linux counter snapshots.
 #include "metrics.h"
 #include "graphics.h"
 #include "power.h"

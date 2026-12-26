@@ -1,3 +1,4 @@
+// Nyamonitor reads kernel sensor files here; missing or invalid numeric readings return -1.
 #pragma once
 #include <QFile>
 

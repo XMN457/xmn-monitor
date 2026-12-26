@@ -1,3 +1,4 @@
+// Nyamonitor shares these resource tiles, charts and detail grids across monitoring views.
 #pragma once
 #include <QtWidgets>
 #include "history.h"

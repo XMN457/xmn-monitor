@@ -1,3 +1,4 @@
+// Nyamonitor keeps GPU counters across samples to measure changes per device and engine.
 #pragma once
 #include "metrics.h"
 
