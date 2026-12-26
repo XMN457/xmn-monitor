@@ -1,6 +1,6 @@
 # 脉镜任务管理器 · xmn-monitor
 
-这是为 xmnOS / Linux 桌面编写的中文任务管理器，参考了 [Ray-lea/Argus](https://github.com/Ray-lea/Argus) 的使用场景。界面与采集代码使用 C++20 和 Qt 6 独立实现。普通用户运行，不依赖 root 或额外的常驻服务。
+这是为 Arch Linux 桌面编写的中文任务管理器，参考了 [Ray-lea/Argus](https://github.com/Ray-lea/Argus) 的使用场景。界面与采集代码使用 C++20 和 Qt 6 独立实现。普通用户运行，不依赖 root 或额外的常驻服务。
 
 ## 使用
 
