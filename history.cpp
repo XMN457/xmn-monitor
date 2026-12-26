@@ -9,6 +9,25 @@ struct Query {
     }
     ~Query() { sqlite3_finalize(p); }
 };
+bool hasColumn(sqlite3 *db, const char *table, const char *column) {
+    Query q(db, (QByteArray("PRAGMA table_info(") + table + ")").constData());
+    if (!q.p)
+        return false;
+    while (sqlite3_step(q.p) == SQLITE_ROW) {
+        const auto *name = reinterpret_cast<const char *>(sqlite3_column_text(q.p, 1));
+        if (name && qstrcmp(name, column) == 0)
+            return true;
+    }
+    return false;
+}
+bool dropLegacyGpu(sqlite3 *db) {
+    if (!hasColumn(db, "samples", "gpu"))
+        return true;
+    if (sqlite3_exec(db, "ALTER TABLE samples DROP COLUMN gpu", nullptr, nullptr, nullptr) == SQLITE_OK)
+        return true;
+    // Very old SQLite builds cannot drop a column; clear the retired readings at least.
+    return sqlite3_exec(db, "UPDATE samples SET gpu=NULL", nullptr, nullptr, nullptr) == SQLITE_OK;
+}
 } // namespace
 
 History::History(const QString &folder) {
@@ -21,13 +40,13 @@ History::History(const QString &folder) {
             db,
             "PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;"
             "CREATE TABLE IF NOT EXISTS samples(t INTEGER PRIMARY KEY,cpu REAL,ram REAL,io REAL,net "
-            "REAL,gpu REAL,top BLOB);"
+            "REAL,top BLOB);"
             "CREATE TABLE IF NOT EXISTS device_samples("
             "t INTEGER REFERENCES samples(t) ON DELETE CASCADE,metric INTEGER,device TEXT,value REAL,"
             "PRIMARY KEY(metric,device,t)) WITHOUT ROWID;"
             "CREATE INDEX IF NOT EXISTS device_time ON device_samples(t);",
             nullptr, nullptr, nullptr) != SQLITE_OK ||
-        !prune(QDateTime::currentMSecsSinceEpoch())) {
+        !dropLegacyGpu(db) || !prune(QDateTime::currentMSecsSinceEpoch())) {
         sqlite3_close(db);
         db = nullptr;
     }
@@ -72,15 +91,15 @@ bool History::save(const Sample &s) {
             }
     }
     auto data = QJsonDocument(list).toJson(QJsonDocument::Compact);
-    Query q(db, "INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?,?,?)");
+    Query q(db, "INSERT OR REPLACE INTO samples(t,cpu,ram,io,net,top) VALUES (?,?,?,?,?,?)");
     Query devices(db, "INSERT INTO device_samples VALUES (?,?,?,?)");
     if (!q.p || !devices.p || sqlite3_exec(db, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK)
         return false;
     auto rollback = qScopeGuard([this] { sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); });
     sqlite3_bind_int64(q.p, 1, s.time);
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 4; ++i)
         sqlite3_bind_double(q.p, 2 + i, s.metric(i));
-    sqlite3_bind_blob(q.p, 7, data.constData(), data.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_blob(q.p, 6, data.constData(), data.size(), SQLITE_TRANSIENT);
     if (sqlite3_step(q.p) != SQLITE_DONE)
         return false;
     auto saveDevice = [&](int metric, const QString &id, double value) {
@@ -103,27 +122,28 @@ bool History::save(const Sample &s) {
     last = s.time;
     return true;
 }
-bool History::hasLegacyGpu() const {
-    // The old GPU column didn't record a card identifier. Keep it separate from all new curves.
-    Query q(db, "SELECT 1 FROM samples WHERE gpu>=0 LIMIT 1");
-    return q.p && sqlite3_step(q.p) == SQLITE_ROW;
-}
 QVector<Point> History::range(qint64 start, int metric, const QString &device) const {
     QVector<Point> points;
-    const char *sql = "SELECT t,cpu,ram,io,net,gpu FROM samples WHERE t>=? ORDER BY t";
-    if (!device.isEmpty())
-        sql = "SELECT t,value FROM device_samples WHERE t>=? AND metric=? AND device=? ORDER BY t";
-    else if (metric == 4)
-        sql = "SELECT t,gpu FROM samples WHERE t>=? AND gpu>=0 ORDER BY t";
-    Query q(db, sql);
-    if (!q.p || metric < 0 || metric >= 5)
-        return {};
-    sqlite3_bind_int64(q.p, 1, start);
+    if (!db || metric < 0 || metric >= 5)
+        return points;
     if (!device.isEmpty()) {
+        Query q(db, "SELECT t,value FROM device_samples WHERE t>=? AND metric=? AND device=? ORDER BY t");
+        if (!q.p)
+            return points;
+        sqlite3_bind_int64(q.p, 1, start);
         sqlite3_bind_int(q.p, 2, metric);
         sqlite3_bind_text(q.p, 3, device.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+        while (sqlite3_step(q.p) == SQLITE_ROW)
+            points.append({sqlite3_column_int64(q.p, 0), sqlite3_column_double(q.p, 1)});
+        return points;
     }
-    const int column = device.isEmpty() && metric != 4 ? metric + 1 : 1;
+    if (metric == 4)
+        return points;
+    Query q(db, "SELECT t,cpu,ram,io,net FROM samples WHERE t>=? ORDER BY t");
+    if (!q.p)
+        return points;
+    sqlite3_bind_int64(q.p, 1, start);
+    const int column = metric + 1;
     while (sqlite3_step(q.p) == SQLITE_ROW)
         points.append({sqlite3_column_int64(q.p, 0), sqlite3_column_double(q.p, column)});
     return points;

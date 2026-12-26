@@ -18,15 +18,15 @@ class Launcher : public QObject {
 
 int main(int argc, char **argv) {
     if (geteuid() == 0) {
-        fprintf(stderr, "请以普通桌面用户运行脉镜。\n");
+        fprintf(stderr, "请以普通桌面用户运行 Nyamonitor。\n");
         return 1;
     }
     QApplication app(argc, argv);
     app.setOrganizationName("xmnOS");
     app.setApplicationName("xmn-monitor");
-    app.setApplicationDisplayName("脉镜任务管理器");
+    app.setApplicationDisplayName("Nyamonitor 任务管理器");
     app.setDesktopFileName("xmn-monitor");
-    app.setWindowIcon(QIcon(":/xmn-monitor.svg"));
+    app.setWindowIcon(QIcon(":/xmn-monitor.png"));
     app.setStyle("Fusion");
     QTranslator translator;
     if (translator.load("qtbase_zh_CN", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))

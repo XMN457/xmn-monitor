@@ -17,7 +17,6 @@ class History {
     Q_DISABLE_COPY(History)
     bool save(const Sample &s);
     QVector<Point> range(qint64 start, int metric, const QString &device = {}) const;
-    bool hasLegacyGpu() const;
     QList<Task> leaders(qint64 time) const;
     bool clear();
     bool ready() const { return db != nullptr; }

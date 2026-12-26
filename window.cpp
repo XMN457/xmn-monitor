@@ -1,13 +1,22 @@
 #include "window.h"
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
 #include <QtConcurrent>
 
 namespace {
-const QStringList titles = {"进程", "性能", "历史记录", "服务", "启动项", "网络连接", "文件占用", "设置"};
-const QStringList symbols = {"list", "activity", "history", "service", "power", "link", "folder", "settings"};
-const QStringList descriptions = {"当前会话下的服务可启动或停止，系统服务仅供查看。",
-                                  "个人自动启动目录中的 .desktop 文件。更改将在下次登录时生效。",
-                                  "本机 TCP / UDP 套接字。进程归属受系统权限限制。",
-                                  "将文件或目录拖入窗口，查找当前用户持有的文件描述符。"};
+const QStringList titles = {"进程",     "性能",     "历史记录", "服务", "启动项",
+                            "网络连接", "文件占用", "yay 管理", "设置"};
+const QStringList symbols = {"list", "activity", "history", "service", "power",
+                             "link", "folder",   "package", "settings"};
+const QStringList descriptions = {
+    "当前会话下的服务可启动或停止，系统服务仅供查看。",
+    "个人自动启动目录中的常规桌面文件。可多选永久删除个人启动文件，更改将在下次登录时生效。",
+    "本机 TCP / UDP 套接字。进程归属受系统权限限制。",
+    "将文件或目录拖入窗口，查找当前用户持有的文件描述符。"};
+const QString startupSystemNote =
+    "系统启动项原件只读，不能删除。启用或禁用会在个人目录创建或更新 Hidden 覆盖，下次登录生效。";
 QString startupFolder() {
     return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/autostart";
 }
@@ -44,7 +53,7 @@ QList<Reading> diskSpecs(const Disk &d) {
 } // namespace
 
 Window::Window() : history(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)) {
-    setWindowTitle("脉镜任务管理器");
+    setWindowTitle("Nyamonitor 任务管理器");
     setAcceptDrops(true);
     resize(1260, 810);
     setMinimumSize(970, 650);
@@ -91,7 +100,7 @@ void Window::shell() {
     auto logo = ui::label("");
     logo->setPixmap(windowIcon().pixmap(36));
     brand->addWidget(logo);
-    brand->addWidget(ui::label("脉镜", "brand"));
+    brand->addWidget(ui::label("Nya", "brand"));
     brand->addStretch();
     left->addLayout(brand);
     for (int i = 0; i < titles.size(); ++i) {
@@ -100,7 +109,7 @@ void Window::shell() {
             l->setContentsMargins(14, i == 0 ? 3 : 17, 0, 3);
             left->addWidget(l);
         }
-        if (i == 7)
+        if (i == 8)
             left->addStretch();
         auto b = ui::button("   " + titles[i], symbols[i], "nav");
         b->setCheckable(true);
@@ -112,11 +121,6 @@ void Window::shell() {
         auto key = new QShortcut(QKeySequence("Ctrl+" + QString::number(i + 1)), this);
         connect(key, &QShortcut::activated, b, &QPushButton::click);
     }
-    auto os = ui::label("  " + QSysInfo::prettyProductName(), "small");
-    os->setToolTip(QSysInfo::kernelVersion());
-    os->setContentsMargins(8, 8, 0, 0);
-    os->setWordWrap(true);
-    left->addWidget(os);
     body = ui::column(nullptr, 15);
     body->setContentsMargins(22, 20, 22, 12);
     all->addLayout(body, 1);
@@ -194,6 +198,7 @@ void Window::shell() {
     processes = new Processes;
     processes->refresh = [this] { QTimer::singleShot(150, this, &Window::sample); };
     processes->notify = [this](QString text) { notify(text); };
+    processes->locateAction = [this] { locateProcess(); };
     pages->addWidget(processes);
     pages->addWidget(performance());
     header->insertWidget(header->count() - 1, stopPower);
@@ -201,6 +206,8 @@ void Window::shell() {
     pages->addWidget(archive());
     pages->addWidget(utilities());
     pages->addWidget(preferences());
+    packages = new Packages;
+    pages->addWidget(packages);
     syncCards();
     auto bottom = ui::row(nullptr, 14);
     status = ui::label("", "small");
@@ -251,7 +258,7 @@ void Window::navigate(int i) {
     search->setPlaceholderText(i == 0   ? "搜索进程、PID 或用户     Ctrl+F"
                                : i == 5 ? "搜索地址、端口或进程"
                                         : "筛选当前列表     Ctrl+F");
-    pages->setCurrentIndex(tool ? 3 : i == 7 ? 4 : i);
+    pages->setCurrentIndex(tool ? 3 : i == 8 ? 4 : i == 7 ? 5 : i);
     if (i == 0)
         processes->accept(latest);
     if (i == 1)
@@ -261,12 +268,22 @@ void Window::navigate(int i) {
         showHistory();
     }
     if (tool) {
-        toolNote->setText(descriptions[i - 3]);
-        scope->setVisible(i == 3);
+        if (i == 3 || i == 4) {
+            QSignalBlocker lock(scope);
+            scope->clear();
+            scope->addItems(i == 3 ? QStringList{"我的服务", "系统服务"}
+                                   : QStringList{"个人启动项", "系统启动项"});
+            scope->setCurrentIndex(0);
+            records->setSelectionMode(i == 4 ? QAbstractItemView::ExtendedSelection
+                                             : QAbstractItemView::SingleSelection);
+        }
+        toolNote->setText(i == 4 ? descriptions[1] : descriptions[i - 3]);
+        scope->setVisible(i == 3 || i == 4);
         filePath->setVisible(i == 6);
         browse->setVisible(i == 6);
         folder->setVisible(i == 6);
         apply->setVisible(i == 3 || i == 4);
+        removeStartupButton->setVisible(false);
         records->clear();
         records->setRowCount(0);
         records->setColumnCount(0);
@@ -341,7 +358,7 @@ void Window::render(Sample s) {
     else if (page == 2)
         showHistory();
     if (tray)
-        tray->setToolTip("脉镜   CPU " + percent(cur.cpu) + "   内存 " + percent(cur.memory()));
+        tray->setToolTip("Nyamonitor   CPU " + percent(cur.cpu) + "   内存 " + percent(cur.memory()));
 }
 
 void Window::syncCards() {
@@ -643,8 +660,6 @@ void Window::historyChoices() {
         add(item.metric == 2 ? "磁盘  " + item.title : item.title, item.metric, item.id);
     }
     add("磁盘合计", 2);
-    if (history.hasLegacyGpu())
-        add("GPU（旧版记录）", 4);
     int previous = historyMetric->findData(old);
     historyMetric->setCurrentIndex(qMax(0, previous));
     if (previous < 0)
@@ -690,12 +705,19 @@ QWidget *Window::utilities() {
     h->setContentsMargins(16, 0, 16, 0);
     v->addLayout(h);
     scope = new QComboBox;
+    scope->setObjectName("scope");
     scope->addItems({"我的服务", "系统服务"});
+    scope->setMinimumWidth(126);
     h->addWidget(scope);
     toolNote = ui::label("", "desc");
     toolNote->setWordWrap(true);
     h->addWidget(toolNote, 1);
+    removeStartupButton = ui::button("删除启动项", "delete", "danger");
+    removeStartupButton->setObjectName("removeStartup");
+    removeStartupButton->hide();
+    h->addWidget(removeStartupButton);
     apply = ui::button("操作");
+    apply->setObjectName("applyAction");
     h->addWidget(apply);
     auto inputs = ui::row();
     inputs->setContentsMargins(16, 0, 16, 0);
@@ -729,7 +751,12 @@ QWidget *Window::utilities() {
             notify("当前采样中没有该进程");
     });
     connect(apply, &QPushButton::clicked, this, &Window::toolAction);
+    connect(removeStartupButton, &QPushButton::clicked, this, &Window::deleteStartups);
     connect(scope, &QComboBox::currentIndexChanged, this, [this] {
+        if (page == 4)
+            records->setSelectionMode(scope->currentIndex() == 0 ? QAbstractItemView::ExtendedSelection
+                                                                 : QAbstractItemView::SingleSelection);
+        records->clearSelection();
         records->setRowCount(0);
         populateRecords();
     });
@@ -748,6 +775,8 @@ void Window::populateRecords() {
     bool system = scope->currentIndex() == 1;
     auto path = filePath->text();
     auto tasks = latest.tasks;
+    const auto personalStartups = startupFolder();
+    const auto systemStartups = systemStartupDirectories();
     updateAction();
     reload->setEnabled(true);
     if (current == 6 && path.isEmpty()) {
@@ -758,6 +787,7 @@ void Window::populateRecords() {
     toolNote->setText("正在读取…");
     reload->setEnabled(false);
     apply->setEnabled(false);
+    removeStartupButton->setEnabled(false);
     auto watcher = new QFutureWatcher<Records>(this);
     connect(watcher, &QFutureWatcher<Records>::finished, this, [this, watcher, id] {
         watcher->deleteLater();
@@ -769,19 +799,22 @@ void Window::populateRecords() {
         ui::fillTable(records, result.headers, result.rows, page == 6 ? 3 : page == 5 ? 4 : 0);
         records->sortByColumn(0, Qt::AscendingOrder);
         records->setSortingEnabled(true);
-        toolNote->setText(result.error.isEmpty()
-                              ? QString("%1 项   ·   ").arg(result.rows.size()) + descriptions[page - 3] +
-                                    (page >= 5 ? " 双击定位进程。" : "")
-                              : result.error);
+        const bool startupSystem = page == 4 && scope->currentIndex() == 1;
+        const QString note = page == 4 ? (startupSystem ? startupSystemNote : descriptions[1])
+                                       : descriptions[qBound(0, page - 3, descriptions.size() - 1)];
+        toolNote->setText(result.error.isEmpty() ? QString("%1 项   ·   ").arg(result.rows.size()) + note +
+                                                       (page >= 5 ? " 双击定位进程。" : "")
+                                                 : result.error);
         filter();
         updateAction();
     });
-    watcher->setFuture(QtConcurrent::run([current, system, path, tasks] {
+    watcher->setFuture(QtConcurrent::run([current, system, path, tasks, personalStartups, systemStartups] {
         switch (current) {
         case 3:
             return services(system);
         case 4:
-            return startupEntries(startupFolder());
+            return system ? systemStartupEntries(personalStartups, systemStartups)
+                          : startupEntries(personalStartups);
         case 5:
             return sockets();
         default:
@@ -811,35 +844,105 @@ void Window::filter() {
 void Window::updateAction() {
     if (page != 3 && page != 4)
         return;
-    int r = records->currentRow();
-    bool selected = !records->selectedItems().empty() && r >= 0 && records->item(r, 1);
-    bool enabled = selected && (page == 3 ? records->item(r, 1)->text() == "活动"
-                                          : records->item(r, 1)->text() == "已启用");
+    const auto rows = records->selectionModel()->selectedRows();
+    const int r = rows.size() == 1 ? rows.first().row() : -1;
+    const bool selected = r >= 0 && records->item(r, 1);
+    const QString status = selected ? records->item(r, 1)->text() : QString();
+    const bool enabled = selected && (page == 3 ? status == "活动" : status.startsWith("已启用"));
     apply->setText(page == 3 ? (enabled ? "停止服务" : "启动服务") : (enabled ? "禁用启动项" : "启用启动项"));
     apply->setEnabled(selected && reload->isEnabled() && (page == 4 || scope->currentIndex() == 0));
+    apply->setToolTip(page == 4 && rows.size() > 1 ? "请只选择一个启动项进行启用或禁用" : QString());
+    if (removeStartupButton) {
+        const bool personal = page == 4 && scope->currentIndex() == 0;
+        const int count = rows.size();
+        removeStartupButton->setVisible(personal);
+        const QString label = count > 1 ? QString("删除启动项 (%1)").arg(count) : "删除启动项";
+        if (removeStartupButton->text() != label) {
+            removeStartupButton->setText(label);
+            removeStartupButton->setMinimumWidth(removeStartupButton->sizeHint().width());
+        }
+        removeStartupButton->setEnabled(personal && count > 0 && reload->isEnabled());
+        removeStartupButton->setToolTip(personal ? "永久删除选中的个人启动文件，不会卸载应用或删除应用数据"
+                                                 : QString());
+    }
+}
+void Window::deleteStartups() {
+    if (page != 4 || scope->currentIndex() != 0 || !removeStartupButton->isEnabled())
+        return;
+    QStringList files, paths;
+    for (const auto &idx : records->selectionModel()->selectedRows()) {
+        auto item = records->item(idx.row(), 2);
+        if (!item || files.contains(item->text()))
+            continue;
+        files << item->text();
+        paths << QDir(startupFolder()).filePath(item->text());
+    }
+    if (files.isEmpty())
+        return;
+    QMessageBox ask(QMessageBox::Warning, "永久删除启动项", "", QMessageBox::Yes | QMessageBox::Cancel, this);
+    ask.setTextFormat(Qt::PlainText);
+    ask.setText(QString("永久删除选中的 %1 个启动项文件？\n仅删除启动文件，不会卸载应用或删除应用数据。"
+                        "删除后无法通过回收站恢复。")
+                    .arg(files.size()));
+    ask.setInformativeText("将永久删除以下文件：\n" + paths.join('\n'));
+    ask.setDefaultButton(QMessageBox::Cancel);
+    if (auto yes = ask.button(QMessageBox::Yes))
+        yes->setText("永久删除");
+    if (ask.exec() != QMessageBox::Yes)
+        return;
+    QStringList failures;
+    int removed = 0;
+    for (int i = 0; i < files.size(); ++i) {
+        auto error = removeStartup(startupFolder(), files[i]);
+        if (error.isEmpty()) {
+            ++removed;
+        } else {
+            failures << paths.value(i) + "：" + error;
+        }
+    }
+    populateRecords();
+    if (!failures.isEmpty())
+        QMessageBox::warning(this, "部分启动项未删除", failures.join('\n'));
+    else
+        notify(QString("已永久删除 %1 个启动项").arg(removed));
 }
 void Window::toolAction() {
-    int r = records->currentRow();
+    const auto rows = records->selectionModel()->selectedRows();
+    const int r = rows.size() == 1 ? rows.first().row() : -1;
     if (!apply->isEnabled() || r < 0 || !records->item(r, 0))
         return;
     const bool service = page == 3;
     if ((service && scope->currentIndex() != 0) || (!service && page != 4))
         return;
+    const bool system = !service && scope->currentIndex() == 1;
     const auto key = records->item(r, service ? 0 : 2)->text();
     auto verb = apply->text();
     bool enable = verb.startsWith("启动") || verb.startsWith("启用");
     QMessageBox ask(QMessageBox::Question, verb, "", QMessageBox::Yes | QMessageBox::Cancel, this);
     ask.setTextFormat(Qt::PlainText);
-    ask.setText("确认" + verb + "？\n" + key);
+    if (service) {
+        ask.setText("确认" + verb + "？\n" + key);
+        ask.setInformativeText("将改变当前用户的服务状态，可能影响桌面应用。");
+    } else {
+        const auto personalPath = QDir(startupFolder()).filePath(key);
+        ask.setText("确认" + verb + "？\n" + records->item(r, 0)->text());
+        ask.setInformativeText(
+            system ? "不会修改系统原件。将在个人启动目录创建或更新 Hidden 覆盖，下次登录生效。\n"
+                     "个人覆盖文件：" +
+                         personalPath
+                   : "仅修改个人启动文件中的 Hidden 设置，下次登录生效。\n文件：" + personalPath);
+    }
     ask.setDefaultButton(QMessageBox::Cancel);
-    ask.setInformativeText(service ? "将改变当前用户的服务状态，可能影响桌面应用。"
-                                   : "仅修改该桌面文件的 Hidden 设置。");
     if (ask.exec() != QMessageBox::Yes)
         return;
     if (!service) {
-        auto error = setStartup(startupFolder(), key, enable);
+        auto error = system ? setSystemStartup(startupFolder(), key, enable, systemStartupDirectories())
+                            : setStartup(startupFolder(), key, enable);
         if (!error.isEmpty())
             QMessageBox::warning(this, "操作失败", error);
+        else
+            notify(system ? (enable ? "已启用系统启动项（个人覆盖）" : "已禁用系统启动项（个人覆盖）")
+                          : (enable ? "已启用启动项" : "已禁用启动项"));
         populateRecords();
         return;
     }
@@ -853,6 +956,67 @@ void Window::toolAction() {
             populateRecords();
     });
     w->setFuture(QtConcurrent::run([key, enable] { return changeService(key, enable); }));
+}
+void Window::locateProcess() {
+    if (locating)
+        return;
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected() || !bus.interface() || !bus.interface()->isServiceRegistered("org.kde.KWin")) {
+        notify("当前桌面未提供 KWin 窗口定位");
+        return;
+    }
+    locating = true;
+    processes->setLocating(true);
+    const bool fullScreen = isFullScreen(), maximized = isMaximized();
+    hide();
+    QTimer::singleShot(130, this, [this, fullScreen, maximized] {
+        if (!locating)
+            return;
+        auto call =
+            QDBusMessage::createMethodCall("org.kde.KWin", "/KWin", "org.kde.KWin", "queryWindowInfo");
+        auto *watcher =
+            new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call, 300000), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this,
+                [this, watcher, fullScreen, maximized](QDBusPendingCallWatcher *pending) {
+                    watcher->deleteLater();
+                    locating = false;
+                    processes->setLocating(false);
+                    showWindow();
+                    if (fullScreen)
+                        showFullScreen();
+                    else if (maximized)
+                        showMaximized();
+                    if (pending->isError()) {
+                        const auto name = pending->error().name();
+                        if (name == "org.kde.KWin.Error.UserCancel")
+                            notify("已取消定位");
+                        else if (name == "org.kde.KWin.Error.InvalidWindow")
+                            notify("所选对象不是可定位的应用窗口");
+                        else
+                            notify("无法读取所选窗口，请稍后重试");
+                        return;
+                    }
+                    const QVariantMap info = qdbus_cast<QVariantMap>(pending->reply().arguments().value(0));
+                    if (info.isEmpty()) {
+                        notify("已取消定位");
+                        return;
+                    }
+                    bool ok = false;
+                    int pid = info.value("pid").toInt(&ok);
+                    if (!ok || pid <= 0) {
+                        notify("所选窗口没有可定位的进程");
+                        return;
+                    }
+                    if (!taskByPid(pid)) {
+                        notify("窗口所属进程已结束");
+                        return;
+                    }
+                    if (!search->text().isEmpty())
+                        search->clear();
+                    processes->reveal(pid);
+                    processes->inspectPid(pid);
+                });
+    });
 }
 void Window::setPath(const QString &path) {
     if (path.isEmpty())
@@ -978,10 +1142,10 @@ QWidget *Window::preferences() {
         }
     });
     v->addStretch();
-    v->addWidget(
-        ui::label("脉镜任务管理器  " MONITOR_VERSION "     ·     " + QSysInfo::kernelVersion(), "desc"));
     v->addWidget(ui::label(
-        "Ctrl+1 至 Ctrl+8 切换页面     ·     Ctrl+F 搜索     ·     Ctrl+N 运行新任务     ·     空格 暂停采样",
+        "Nyamonitor 任务管理器  " MONITOR_VERSION "     ·     " + QSysInfo::kernelVersion(), "desc"));
+    v->addWidget(ui::label(
+        "Ctrl+1 至 Ctrl+9 切换页面     ·     Ctrl+F 搜索     ·     Ctrl+N 运行新任务     ·     空格 暂停采样",
         "small"));
     return box;
 }
@@ -990,7 +1154,7 @@ void Window::initTray() {
         return;
     tray = new QSystemTrayIcon(windowIcon(), this);
     auto menu = new QMenu(this);
-    menu->addAction("显示脉镜", this, &Window::showWindow);
+    menu->addAction("显示 Nyamonitor", this, &Window::showWindow);
     menu->addAction("退出", this, [this] {
         background = false;
         close();

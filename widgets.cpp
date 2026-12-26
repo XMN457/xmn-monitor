@@ -45,6 +45,7 @@ QIcon icon(const QString &name, QColor color, int size) {
         {"power", "M12 2v9M6 5a9 9 0 1 0 12 0"},
         {"link", "M9 14l6-5M10 7l2-2a5 5 0 1 1 7 7l-2 2M7 10l-2 2a5 5 0 1 0 7 7l2-2"},
         {"folder", "M3 5h7l2 3h9v11H3zM3 11h18"},
+        {"package", "M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"},
         {"settings",
          "M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"},
         {"cpu", "M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"},
@@ -63,7 +64,10 @@ QIcon icon(const QString &name, QColor color, int size) {
         {"user", "M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M4 21v-2c0-7 16-7 16 0v2"},
         {"down", "M6 9l6 6 6-6"},
         {"right", "M9 6l6 6-6 6"},
-        {"copy", "M9 9h11v12H9zM5 15H3V3h11v2"}};
+        {"copy", "M9 9h11v12H9zM5 15H3V3h11v2"},
+        {"locate",
+         "M12 2v4m0 12v4M2 12h4m12 0h4M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8"},
+        {"delete", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"}};
     if (!color.isValid())
         color = muted();
     static QHash<QString, QIcon> cache;
@@ -167,18 +171,26 @@ void applyTheme(int theme) {
     QMainWindow, QDialog, QMessageBox, QWidget#root {background:%5;}
     QFrame#side {background:%6; border-right:1px solid %3;}
     QFrame#panel {background:%4; border:1px solid %3; border-radius:12px;}
+    QFrame#processCard {background:%4; border:1px solid %3; border-radius:12px;}
+    QFrame#cardSeparator {background:%3; border:none; min-height:1px; max-height:1px;}
     QFrame#details {background:transparent; border:none;}
     QLabel#measure {font-size:13px; font-weight:500;}
     QLabel#resourceTitle {font-size:25px; font-weight:500;}
     QLabel#deviceName {font-size:14px; font-weight:500;}
     QLabel {background:transparent;}
+    QLabel[role="cardTitle"] {font-size:15px; font-weight:600;}
+    QLabel[role="cardMetric"] {color:%2; font-size:12px;}
+    QLabel[role="cardValue"] {font-size:13px; font-weight:500;}
+    QLabel[role="cardPath"] {font-size:12px;}
+    QLabel[role="cardCmdline"] {font-size:12px;}
+    QLabel[role="cardSection"] {font-size:13px; font-weight:600;}
     QLabel#title{font-size:24px;font-weight:700;}
     QLabel#brand{font-size:20px;font-weight:700;}
     QLabel#h2{font-size:16px;font-weight:600;}
     QLabel#desc{color:%2;font-size:13px;}
     QLabel#small{color:%2;font-size:12px;}
     QLabel#big{font-size:27px;font-weight:600;}
-    QLabel#badge{color:%2;font-size:12px;border-radius:9px;background:%6;padding:2px 9px;}
+    QLabel#badge, QLabel[role="cardBadge"]{color:%2;font-size:12px;border-radius:9px;background:%6;padding:2px 9px;}
     QPushButton, QLineEdit, QComboBox, QSpinBox {background:%4;border:1px solid %3;border-radius:7px; padding:0 12px;min-height:34px;}
     QLineEdit{padding:0 8px;selection-background-color:%7;}
     QLineEdit:focus,QSpinBox:focus,QComboBox:focus{border-color:%9;}
@@ -191,8 +203,13 @@ void applyTheme(int theme) {
     QPushButton#nav:checked {background:%7;color:%9;font-weight:600;}
     QPushButton#danger:enabled{color:#e05760;}
     QPushButton#danger:hover:enabled{background:rgba(240,85,95,23);}
+    QPushButton#cardClose{padding:0;min-height:24px;min-width:24px;max-width:24px;max-height:24px;border:none;border-radius:6px;background:transparent;color:%2;font-size:18px;font-weight:500;}
+    QPushButton#cardClose:hover{background:%8;color:%1;}
+    QPushButton#cardClose:pressed{background:%7;color:%9;}
     QPushButton:disabled{color:%2;background:%5;}
     QFrame#segment{background:%5;border-radius:8px;border:1px solid %3;}
+    QFrame#terminalPanel{background:%4;border:1px solid %3;border-radius:10px;}
+    QLabel#terminalTitle{font-size:13px;font-weight:600;}
     QPushButton#tab{color:%2;border:1px solid transparent;background:transparent;min-height:28px;border-radius:6px;padding:0 10px;}
     QPushButton#tab:hover{background:%8;}
     QPushButton#tab:checked{background:%4;border:1px solid %3;color:%9;font-weight:600;}
@@ -215,6 +232,10 @@ void applyTheme(int theme) {
     QMenu::item:disabled{color:%2;}
     QToolTip{background:%4;border:1px solid %3;padding:4px;color:%1;}
     QCheckBox {spacing:9px;}
+    QProgressBar[role="cardBar"] {background:%5;border:none;border-radius:2px;min-height:5px;max-height:5px;}
+    QProgressBar[role="cardBar"]::chunk {background:%9;border-radius:2px;}
+    QListWidget#cardFiles {background:%5;border:1px solid %3;border-radius:6px;padding:2px;font-size:12px;}
+    QScrollArea#cardScroll {background:transparent;border:none;}
     )";
     qApp->setStyleSheet(css.arg(text().name(), muted().name(), line().name(), surface().name(), bg, nav, hi,
                                 hover, tint().name()));

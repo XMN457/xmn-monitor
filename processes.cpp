@@ -2,6 +2,32 @@
 #include <unistd.h>
 #include <sched.h>
 
+namespace {
+constexpr int compactCardWidth = 392, expandedCardWidth = 480;
+QString executablePath(const Task &p) {
+    auto path = QFileInfo(QString("/proc/%1/exe").arg(p.pid)).readSymLink();
+    return path.isEmpty() ? QString("路径不可用") : path;
+}
+QString commandLine(const Task &p) {
+    QFile file(QString("/proc/%1/cmdline").arg(p.pid));
+    if (!file.open(QIODevice::ReadOnly))
+        return "—";
+    QStringList args;
+    for (const auto &arg : file.readAll().split('\0'))
+        if (!arg.isEmpty())
+            args << QString::fromLocal8Bit(arg);
+    return args.isEmpty() ? QString("—") : args.join(' ');
+}
+QString startedAt(const Task &p, const Sample &s) {
+    if (p.start <= 0 || s.time <= 0 || s.uptime <= 0)
+        return "—";
+    const double age = s.uptime - p.start / double(sysconf(_SC_CLK_TCK));
+    if (age < 0 || age > 200 * 365 * 86400.)
+        return "—";
+    return QDateTime::fromMSecsSinceEpoch(s.time - qint64(age * 1000.0)).toString("yyyy-MM-dd HH:mm:ss");
+}
+} // namespace
+
 QVariant TaskModel::headerData(int i, Qt::Orientation o, int role) const {
     static const QStringList titles = {"进程名称", "状态", "PID",      "用户",
                                        "CPU",      "内存", "磁盘读取", "磁盘写入"};
@@ -197,7 +223,13 @@ Processes::Processes() {
     toolbar->addWidget(segment);
     toolbar->addStretch();
     detail = ui::button("查看详情", "info");
+    detail->setObjectName("detail");
+    detail->setToolTip("在右下角展开所选进程的完整详情");
+    locate = ui::button("定位", "locate");
+    locate->setObjectName("locate");
+    locate->setToolTip("用十字光标点击一个窗口，打开所属进程详情；Esc 取消。选择时暂时隐藏 Nyamonitor。");
     end = ui::button("结束任务", "end", "danger");
+    toolbar->addWidget(locate);
     toolbar->addWidget(detail);
     toolbar->addWidget(end);
     model = new TaskModel(this);
@@ -225,6 +257,176 @@ Processes::Processes() {
     empty->setAlignment(Qt::AlignCenter);
     layout->addWidget(empty, 1);
     empty->hide();
+
+    auto cLabel = [](const QString &text, const QString &name, const QString &role) {
+        auto l = ui::label(text, name);
+        l->setProperty("role", role);
+        return l;
+    };
+    card = new QFrame(this);
+    card->setObjectName("processCard");
+    card->setVisible(false);
+    auto shadow = new QGraphicsDropShadowEffect(card);
+    shadow->setBlurRadius(26);
+    shadow->setOffset(0, 6);
+    shadow->setColor(QColor(0, 0, 0, 90));
+    card->setGraphicsEffect(shadow);
+    auto cardLayout = ui::column(card, 6);
+    cardLayout->setContentsMargins(14, 10, 14, 10);
+    auto cardHead = ui::row(nullptr, 10);
+    cardIcon = cLabel("", "cardIcon", "plain");
+    cardIcon->setFixedSize(34, 34);
+    cardIcon->setAlignment(Qt::AlignCenter);
+    cardHead->addWidget(cardIcon, 0, Qt::AlignTop);
+    auto cardTitle = ui::column(nullptr, 2);
+    cardName = cLabel("", "cardName", "cardTitle");
+    cardName->setWordWrap(true);
+    cardName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    cardMeta = cLabel("", "cardMeta", "cardMetric");
+    cardMeta->setWordWrap(true);
+    cardTitle->addWidget(cardName);
+    cardTitle->addWidget(cardMeta);
+    cardHead->addLayout(cardTitle, 1);
+    cardState = cLabel("", "cardState", "cardBadge");
+    cardState->setAlignment(Qt::AlignCenter);
+    cardClose = ui::button("×", {}, "cardClose");
+    cardClose->setObjectName("cardClose");
+    cardClose->setFixedSize(24, 24);
+    cardClose->setToolTip("关闭进程详情卡片并取消选择");
+    cardClose->setAccessibleName("关闭进程详情");
+    cardClose->setAccessibleDescription("隐藏右下角进程详情卡片并清除当前进程选择");
+    cardHead->addWidget(cardState, 0, Qt::AlignTop);
+    cardHead->addWidget(cardClose, 0, Qt::AlignTop);
+    cardLayout->addLayout(cardHead);
+
+    auto metrics = new QGridLayout;
+    metrics->setContentsMargins(0, 0, 0, 0);
+    metrics->setHorizontalSpacing(18);
+    metrics->setVerticalSpacing(5);
+    auto metricCell = [&](const QString &title, const QString &name, QLabel *&value, int row, int col) {
+        auto line = ui::row();
+        line->addWidget(cLabel(title, {}, "cardMetric"));
+        line->addStretch();
+        value = cLabel("—", name, "cardValue");
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        line->addWidget(value);
+        metrics->addLayout(line, row, col);
+    };
+    auto barCell = [&](const QString &title, const QString &name, QLabel *&value, QProgressBar *&bar,
+                       int col) {
+        auto box = new QVBoxLayout;
+        box->setSpacing(3);
+        auto top = ui::row();
+        top->addWidget(cLabel(title, {}, "cardMetric"));
+        top->addStretch();
+        value = cLabel("—", name, "cardValue");
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        top->addWidget(value);
+        box->addLayout(top);
+        bar = new QProgressBar;
+        bar->setObjectName(name + "Bar");
+        bar->setProperty("role", "cardBar");
+        bar->setRange(0, 1000);
+        bar->setValue(0);
+        bar->setTextVisible(false);
+        bar->setFixedHeight(5);
+        box->addWidget(bar);
+        metrics->addLayout(box, 0, col);
+    };
+    barCell("CPU 占用", "cardCpu", cardCpu, cardCpuBar, 0);
+    barCell("内存", "cardMemory", cardMemory, cardMemoryBar, 1);
+    metricCell("磁盘读取", "cardDiskRead", cardDiskRead, 1, 0);
+    metricCell("磁盘写入", "cardDiskWrite", cardDiskWrite, 1, 1);
+    metricCell("线程", "cardThreads", cardThreads, 2, 0);
+    metricCell("Nice", "cardNice", cardNice, 2, 1);
+    metrics->setColumnStretch(0, 1);
+    metrics->setColumnStretch(1, 1);
+    cardLayout->addLayout(metrics);
+
+    auto pathBox = new QVBoxLayout;
+    pathBox->setSpacing(2);
+    pathBox->addWidget(cLabel("可执行文件", {}, "cardMetric"));
+    cardPath = cLabel("—", "cardPath", "cardPath");
+    cardPath->setWordWrap(true);
+    cardPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    pathBox->addWidget(cardPath);
+    cardLayout->addLayout(pathBox);
+
+    cardMoreScroll = new QScrollArea;
+    cardMoreScroll->setObjectName("cardScroll");
+    cardMoreScroll->setWidgetResizable(true);
+    cardMoreScroll->setFrameShape(QFrame::NoFrame);
+    cardMoreScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    cardMoreScroll->setStyleSheet(
+        "QScrollArea#cardScroll, QScrollArea#cardScroll > QWidget > QWidget {background:transparent;}");
+    cardMoreScroll->viewport()->setAutoFillBackground(false);
+    cardMore = new QWidget;
+    cardMore->setObjectName("cardMore");
+    cardMore->setAutoFillBackground(false);
+    auto more = ui::column(cardMore, 7);
+    more->setContentsMargins(0, 2, 4, 0);
+    auto separator = new QFrame;
+    separator->setObjectName("cardSeparator");
+    separator->setFixedHeight(1);
+    more->addWidget(separator);
+    auto moreGrid = new QGridLayout;
+    moreGrid->setContentsMargins(0, 0, 0, 0);
+    moreGrid->setHorizontalSpacing(12);
+    moreGrid->setVerticalSpacing(6);
+    auto infoCell = [&](const QString &title, const QString &name, QLabel *&value, int row, int col) {
+        auto box = new QVBoxLayout;
+        box->setSpacing(1);
+        box->addWidget(cLabel(title, {}, "cardMetric"));
+        value = cLabel("—", name, "cardValue");
+        value->setWordWrap(true);
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        box->addWidget(value);
+        moreGrid->addLayout(box, row, col);
+    };
+    infoCell("父进程", "cardPpid", cardPpid, 0, 0);
+    infoCell("启动时间", "cardStarted", cardStarted, 0, 1);
+    moreGrid->setColumnStretch(0, 1);
+    moreGrid->setColumnStretch(1, 1);
+    more->addLayout(moreGrid);
+    auto cmdBox = new QVBoxLayout;
+    cmdBox->setSpacing(2);
+    cmdBox->addWidget(cLabel("命令行", {}, "cardMetric"));
+    cardCmdline = cLabel("—", "cardCmdline", "cardCmdline");
+    cardCmdline->setWordWrap(true);
+    cardCmdline->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    cmdBox->addWidget(cardCmdline);
+    more->addLayout(cmdBox);
+    cardFilesTitle = cLabel("打开的文件与目录", "cardFilesTitle", "cardSection");
+    more->addWidget(cardFilesTitle);
+    cardFiles = new QListWidget;
+    cardFiles->setObjectName("cardFiles");
+    cardFiles->setSelectionMode(QAbstractItemView::NoSelection);
+    cardFiles->setFocusPolicy(Qt::NoFocus);
+    cardFiles->setTextElideMode(Qt::ElideMiddle);
+    cardFiles->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    cardFiles->setFixedHeight(112);
+    more->addWidget(cardFiles);
+    cardMoreScroll->setWidget(cardMore);
+    cardMoreScroll->hide();
+    cardLayout->addWidget(cardMoreScroll);
+
+    auto cardFooter = ui::row();
+    cardFooter->addStretch();
+    cardEnd = ui::button("结束任务", "end", "danger");
+    cardEnd->setObjectName("cardEnd");
+    cardFooter->addWidget(cardEnd);
+    cardLayout->addLayout(cardFooter);
+
+    connect(cardEnd, &QPushButton::clicked, this, [this] {
+        auto list = selected();
+        if (list.size() == 1 && cardTask.pid > 0 && list.first().id() == cardTask.id())
+            perform(Action::Terminate, list);
+    });
+    connect(cardClose, &QPushButton::clicked, this, [this] {
+        view->clearSelection();
+        view->selectionModel()->clearCurrentIndex();
+    });
+    cardLayout->activate();
     connect(h, &QHeaderView::sortIndicatorChanged, this, [this](int i, Qt::SortOrder order) {
         model->key = i;
         model->desc = order == Qt::DescendingOrder;
@@ -237,13 +439,27 @@ Processes::Processes() {
     });
     connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { selection(); });
     connect(detail, &QPushButton::clicked, this, [this] {
-        auto list = selected();
-        if (list.size() == 1)
-            inspect(list.first());
+        if (selected().size() == 1)
+            toggleCardExpanded();
+    });
+    connect(locate, &QPushButton::clicked, this, [this] {
+        if (locateAction)
+            locateAction();
     });
     connect(end, &QPushButton::clicked, this, [this] { perform(Action::Terminate, selected()); });
-    connect(view, &QTableView::doubleClicked, this,
-            [this](auto i) { inspect(model->rows.at(i.row()).task); });
+    connect(view, &QTableView::doubleClicked, this, [this](const QModelIndex &i) {
+        if (!i.isValid() || i.row() >= model->rows.size())
+            return;
+        const auto task = model->rows.at(i.row()).task;
+        auto list = selected();
+        if (list.size() != 1 || list.first().id() != task.id()) {
+            view->selectRow(i.row());
+            list = selected();
+            if (list.size() != 1 || list.first().id() != task.id())
+                return;
+        }
+        toggleCardExpanded();
+    });
     view->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(view, &QWidget::customContextMenuRequested, this, &Processes::menu);
     view->viewport()->installEventFilter(this);
@@ -291,6 +507,32 @@ bool Processes::reveal(int pid) {
     }
     return false;
 }
+void Processes::inspectPid(int pid) {
+    auto now = taskByPid(pid);
+    if (!now) {
+        if (notify)
+            notify("进程已结束");
+        return;
+    }
+    if (!reveal(pid)) {
+        if (notify)
+            notify("当前采样中没有该进程");
+        return;
+    }
+    auto list = selected();
+    if (list.size() != 1 || list.first().id() != now->id()) {
+        if (notify)
+            notify("当前采样中没有该进程");
+        return;
+    }
+    setCardExpanded(true);
+}
+void Processes::setLocating(bool on) {
+    locate->setEnabled(!on);
+    locate->setToolTip(
+        on ? "正在选择窗口…"
+           : "用十字光标点击一个窗口，打开所属进程详情；Esc 取消。选择时暂时隐藏 Nyamonitor。");
+}
 void Processes::fitColumns(int width) {
     int size = width < 835 ? 0 : width < 970 ? 1 : 2;
     if (size == widthClass)
@@ -304,14 +546,172 @@ void Processes::fitColumns(int width) {
         view->setColumnWidth(i, widths[size][i]);
 }
 void Processes::accept(const Sample &s) {
+    const bool tracked = cardTask.pid > 0;
+    const Identity shown = cardTask.id();
     latest = s;
+    const bool present =
+        !tracked || std::ranges::any_of(s.tasks, [&](const Task &t) { return t.id() == shown; });
     rebuild();
+    if (tracked && !present) {
+        auto live = taskByPid(shown.first);
+        if ((!live || live->id() != shown) && notify)
+            notify("所选进程已结束");
+    }
 }
 void Processes::selection() {
     auto list = selected();
     detail->setEnabled(list.size() == 1);
     end->setEnabled(!list.empty() && std::ranges::all_of(list, &Task::manageable));
     end->setToolTip(end->isEnabled() ? "向选中进程发送 SIGTERM" : "请选择当前用户的普通进程");
+    if (!card)
+        return;
+    if (list.size() != 1) {
+        cardTask = Task{};
+        cardExpanded = false;
+        cardMoreScroll->hide();
+        card->hide();
+        detail->setText("查看详情");
+        detail->setToolTip("在右下角展开所选进程的完整详情");
+        cardEnd->setEnabled(false);
+        cardEnd->setToolTip("仅允许管理本用户的普通进程");
+        return;
+    }
+    const auto p = list.first();
+    const bool changed = cardTask.pid != p.pid || cardTask.start != p.start;
+    cardTask = p;
+    if (changed) {
+        cardExpanded = false;
+        cardMoreScroll->hide();
+    }
+    cardMoreScroll->setVisible(cardExpanded);
+    detail->setText(cardExpanded ? "收起详情" : "查看详情");
+    detail->setToolTip(cardExpanded ? "收起右下角进程详情" : "在右下角展开所选进程的完整详情");
+    cardEnd->setEnabled(p.manageable());
+    cardEnd->setToolTip(p.manageable() ? "向所选进程发送 SIGTERM；沿用结束任务的确认流程"
+                                       : "仅允许管理本用户的普通进程");
+    updateCard();
+}
+void Processes::refreshCardFiles() {
+    if (!card || cardTask.pid <= 0)
+        return;
+    const auto files = openFiles(cardTask);
+    cardFilesTitle->setText(QString("打开的文件与目录  ·  %1").arg(files.size()));
+    cardFiles->clear();
+    if (files.isEmpty()) {
+        cardFiles->addItem("没有可读取的文件描述符");
+        return;
+    }
+    for (const auto &path : files) {
+        auto item = new QListWidgetItem(path);
+        item->setToolTip(path);
+        cardFiles->addItem(item);
+    }
+}
+void Processes::updateCard() {
+    if (!card)
+        return;
+    if (cardTask.pid <= 0) {
+        card->hide();
+        return;
+    }
+    const auto &p = cardTask;
+    cardIcon->setPixmap(ui::appIcon(p.name).pixmap(30, 30));
+    cardName->setText(p.name);
+    cardName->setToolTip(p.name);
+    const qint64 ticks = qMax<long>(1, sysconf(_SC_CLK_TCK));
+    const bool uptimeKnown = p.start > 0 && latest.uptime > 0;
+    const qint64 elapsed =
+        uptimeKnown ? qMax<qint64>(0, qRound64(latest.uptime - p.start / double(ticks))) : -1;
+    cardMeta->setText(QString("PID %1  ·  用户 %2  ·  已运行 %3")
+                          .arg(p.pid)
+                          .arg(p.user.isEmpty() ? "—" : p.user)
+                          .arg(elapsed < 0 ? "—" : durationText(elapsed)));
+    cardState->setText(statusText(p.state));
+    cardCpu->setText(percent(p.cpu));
+    cardCpuBar->setValue(p.cpu < 0 ? 0 : qRound(qBound(0.0, p.cpu, 100.0) * 10.0));
+    const double memPct = latest.total > 0 ? 100.0 * p.rss / latest.total : -1;
+    cardMemory->setText(sizeText(p.rss));
+    cardMemory->setToolTip(
+        memPct < 0 ? QString("常驻内存（RSS），可能在多个进程间共享")
+                   : QString("常驻内存（RSS），占物理内存 %1；可能在多个进程间共享").arg(percent(memPct)));
+    cardMemoryBar->setValue(memPct < 0 ? 0 : qRound(qBound(0.0, memPct, 100.0) * 10.0));
+    cardDiskRead->setText(sizeText(p.input, true));
+    cardDiskWrite->setText(sizeText(p.output, true));
+    cardThreads->setText(QString::number(p.threads));
+    cardNice->setText(QString::number(p.nice));
+    const auto path = executablePath(p);
+    cardPath->setText(path);
+    cardPath->setToolTip(path);
+    cardPpid->setText(QString::number(p.ppid));
+    if (p.ppid > 0)
+        for (const auto &t : latest.tasks)
+            if (t.pid == p.ppid) {
+                cardPpid->setText(QString("%1  ·  %2").arg(p.ppid).arg(t.name));
+                break;
+            }
+    cardStarted->setText(startedAt(p, latest));
+    cardCmdline->setText(commandLine(p));
+    cardCmdline->setToolTip(cardCmdline->text());
+    card->setVisible(true);
+    card->raise();
+    placeCard();
+}
+void Processes::placeCard() {
+    if (!card || cardTask.pid <= 0)
+        return;
+    const int width =
+        qMin(cardExpanded ? expandedCardWidth : compactCardWidth, qMax(220, this->width() - 24));
+    card->setFixedWidth(width);
+    int top = detail->mapTo(this, QPoint(0, detail->height())).y() + 8;
+    if (top < 8 || top > height() / 2)
+        top = 8;
+    const int side = 14, bottom = 12;
+    const int maxHeight = qMax(120, height() - top - bottom);
+    cardMoreScroll->setVisible(cardExpanded);
+    if (cardExpanded) {
+        cardMoreScroll->hide();
+        card->layout()->activate();
+        const int base = card->layout()->sizeHint().height();
+        cardMoreScroll->show();
+        cardMore->layout()->activate();
+        const int detailHeight = cardMore->sizeHint().height();
+        const int available = qMax(36, maxHeight - base);
+        const int scrollHeight = qBound(36, detailHeight, available);
+        cardMoreScroll->setVerticalScrollBarPolicy(scrollHeight >= detailHeight ? Qt::ScrollBarAlwaysOff
+                                                                                : Qt::ScrollBarAsNeeded);
+        cardMoreScroll->setFixedHeight(scrollHeight);
+        card->layout()->activate();
+        card->setFixedHeight(qMin(maxHeight, card->layout()->sizeHint().height()));
+    } else {
+        cardMoreScroll->hide();
+        card->layout()->activate();
+        card->setFixedHeight(qMin(maxHeight, card->layout()->sizeHint().height()));
+    }
+    int x = this->width() - card->width() - side;
+    if (x < side)
+        x = side;
+    int y = this->height() - card->height() - bottom;
+    if (y < top)
+        y = top;
+    card->move(x, y);
+}
+void Processes::setCardExpanded(bool expanded) {
+    if (cardTask.pid <= 0)
+        return;
+    cardExpanded = expanded;
+    cardMoreScroll->setVisible(expanded);
+    detail->setText(expanded ? "收起详情" : "查看详情");
+    detail->setToolTip(expanded ? "收起右下角进程详情" : "在右下角展开所选进程的完整详情");
+    if (expanded)
+        refreshCardFiles();
+    updateCard();
+}
+void Processes::toggleCardExpanded() {
+    setCardExpanded(!cardExpanded);
+}
+void Processes::resizeEvent(QResizeEvent *e) {
+    QFrame::resizeEvent(e);
+    placeCard();
 }
 bool Processes::eventFilter(QObject *obj, QEvent *e) {
     if (obj == view->viewport() && e->type() == QEvent::Resize)
@@ -368,54 +768,25 @@ void Processes::menu(QPoint pos) {
 void Processes::inspect(Task p) {
     auto now = taskByPid(p.pid);
     if (!now || now->id() != p.id()) {
-        notify("进程已结束");
+        if (notify)
+            notify("进程已结束");
         return;
     }
-    QDialog d(this);
-    d.setWindowTitle("进程详情");
-    d.resize(590, 510);
-    auto box = new QVBoxLayout(&d);
-    box->setContentsMargins(22, 20, 22, 18);
-    box->setSpacing(12);
-    auto head = ui::row();
-    auto pic = ui::label("");
-    pic->setPixmap(ui::appIcon(p.name).pixmap(30, 30));
-    head->addWidget(pic);
-    head->addWidget(ui::label(p.name, "brand"));
-    head->addStretch();
-    head->addWidget(ui::label(QString("PID  %1").arg(p.pid), "badge"));
-    box->addLayout(head);
-    auto path = QFileInfo(QString("/proc/%1/exe").arg(p.pid)).readSymLink();
-    auto loc = new QLineEdit(path.isEmpty() ? "路径不可用" : path);
-    loc->setReadOnly(true);
-    loc->setCursorPosition(0);
-    box->addWidget(loc);
-    auto info = new QGridLayout;
-    box->addLayout(info);
-    QList<QPair<QString, QString>> items = {
-        {"父进程", QString::number(p.ppid)},
-        {"用户", p.user},
-        {"状态", statusText(p.state)},
-        {"线程", QString::number(p.threads)},
-        {"CPU", percent(p.cpu)},
-        {"常驻内存", sizeText(p.rss)},
-        {"Nice", QString::number(p.nice)},
-        {"已运行", durationText(qMax<qint64>(0, latest.uptime - p.start / sysconf(_SC_CLK_TCK)))}};
-    for (int i = 0; i < items.size(); ++i) {
-        info->addWidget(ui::label(items[i].first, "desc"), i / 2, i % 2 * 2);
-        info->addWidget(ui::label(items[i].second), i / 2, i % 2 * 2 + 1);
+    auto list = selected();
+    if (list.size() != 1 || list.first().id() != p.id()) {
+        if (!reveal(p.pid)) {
+            if (notify)
+                notify("当前采样中没有该进程");
+            return;
+        }
+        list = selected();
     }
-    auto files = openFiles(p);
-    box->addWidget(ui::label(QString("打开的文件与目录  ·  %1").arg(files.size()), "h2"));
-    auto fileList = new QListWidget;
-    fileList->addItems(files);
-    if (files.empty())
-        fileList->addItem("没有可读取的文件描述符");
-    box->addWidget(fileList);
-    auto close = ui::button("关闭");
-    box->addWidget(close, 0, Qt::AlignRight);
-    connect(close, &QPushButton::clicked, &d, &QDialog::accept);
-    d.exec();
+    if (list.size() != 1 || list.first().id() != p.id()) {
+        if (notify)
+            notify("当前采样中没有该进程");
+        return;
+    }
+    setCardExpanded(true);
 }
 void Processes::perform(Action action, QList<Task> list) {
     if (list.isEmpty())

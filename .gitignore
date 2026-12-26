@@ -1,3 +1,6 @@
 /build*/
 *.user
 *.sqlite3*
+.cache/
+backup/
+backups/
