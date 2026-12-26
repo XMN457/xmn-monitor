@@ -848,6 +848,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setOrganizationName("xmn-tests");
     app.setApplicationName("xmn-monitor-tests");
+    app.setApplicationDisplayName("Nyamonitor");
     app.setStyle("Fusion");
     app.setWindowIcon(QIcon(":/xmn-monitor.png"));
     QFont f({"Noto Sans", "Noto Sans CJK SC", "sans-serif"});
@@ -869,6 +870,7 @@ int main(int argc, char **argv) {
     QSettings().setValue("interval", 500);
     QSettings().setValue("theme", 1);
     Window w;
+    CHECK(w.windowTitle() == "Nyamonitor");
     if (app.platformName() == "wayland")
         w.setAttribute(Qt::WA_DontShowOnScreen);
     w.show();

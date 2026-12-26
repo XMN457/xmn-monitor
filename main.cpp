@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setOrganizationName("xmnOS");
     app.setApplicationName("xmn-monitor");
-    app.setApplicationDisplayName("Nyamonitor 任务管理器");
+    app.setApplicationDisplayName("Nyamonitor");
     app.setDesktopFileName("xmn-monitor");
     app.setWindowIcon(QIcon(":/xmn-monitor.png"));
     app.setStyle("Fusion");

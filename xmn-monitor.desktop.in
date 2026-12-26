@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Nyamonitor 任务管理器
+Name=Nyamonitor
 GenericName=系统监视器
 Comment=查看进程、性能、历史和文件占用
 Exec="@CMAKE_INSTALL_PREFIX@/bin/xmn-monitor"
 Icon=xmn-monitor
 Terminal=false
 Categories=System;Monitor;Qt;
-Keywords=任务管理器;进程;性能;CPU;Task Manager;Monitor;Nyamonitor;
+Keywords=进程;性能;CPU;Monitor;yay;
 StartupWMClass=xmn-monitor

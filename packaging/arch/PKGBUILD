@@ -1,0 +1,42 @@
+pkgname=xmn-monitor
+pkgver=1.8.1
+pkgrel=1
+pkgdesc='Nyamonitor：面向 Arch Linux 的 Qt 6 系统监视工具，支持进程、性能和 yay 软件包管理'
+arch=('x86_64')
+url='https://github.com/XMN457/xmn-monitor'
+depends=(
+  'glibc' 'libgcc' 'libstdc++' 'qt6-base>=6.12' 'qt6-svg'
+  'sqlite' 'libvterm' 'iproute2' 'systemd'
+)
+makedepends=('cmake' 'pkgconf')
+checkdepends=('desktop-file-utils')
+optdepends=(
+  'yay: 使用 yay 管理页面，查询和管理官方仓库与 AUR 软件包'
+  'perf: 在 powercap 不可读时采集 CPU 封装功耗'
+  'polkit: 通过 pkexec 授权 perf 读取功耗'
+  'kwin: 通过点击桌面窗口定位进程'
+  'nvidia-utils: 通过 NVML 读取 NVIDIA 显卡数据'
+  'noto-fonts-cjk: 显示中文界面'
+  'qt6-translations: 使用 Qt 简体中文翻译'
+)
+options=('!debug')
+
+build() {
+  # Build the checkout containing this PKGBUILD, including local changes.
+  cmake -S "$startdir/../.." -B build \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DBUILD_TESTING=ON
+  cmake --build build
+}
+
+check() {
+  desktop-file-validate build/xmn-monitor.desktop
+  grep -Fxq 'Name=Nyamonitor' build/xmn-monitor.desktop
+  grep -Fxq 'Exec="/usr/bin/xmn-monitor"' build/xmn-monitor.desktop
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

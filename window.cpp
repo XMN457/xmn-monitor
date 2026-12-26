@@ -53,7 +53,7 @@ QList<Reading> diskSpecs(const Disk &d) {
 } // namespace
 
 Window::Window() : history(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)) {
-    setWindowTitle("Nyamonitor 任务管理器");
+    setWindowTitle(QGuiApplication::applicationDisplayName());
     setAcceptDrops(true);
     resize(1260, 810);
     setMinimumSize(970, 650);
@@ -1142,8 +1142,8 @@ QWidget *Window::preferences() {
         }
     });
     v->addStretch();
-    v->addWidget(ui::label(
-        "Nyamonitor 任务管理器  " MONITOR_VERSION "     ·     " + QSysInfo::kernelVersion(), "desc"));
+    v->addWidget(
+        ui::label(windowTitle() + "  " MONITOR_VERSION "     ·     " + QSysInfo::kernelVersion(), "desc"));
     v->addWidget(ui::label(
         "Ctrl+1 至 Ctrl+9 切换页面     ·     Ctrl+F 搜索     ·     Ctrl+N 运行新任务     ·     空格 暂停采样",
         "small"));
